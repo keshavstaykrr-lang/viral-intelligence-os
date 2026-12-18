@@ -1,5 +1,7 @@
 package com.viralintelligence.os.data
 
+import android.content.ContentResolver
+import android.net.Uri
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -44,15 +46,8 @@ object BackendClient {
         }
     }
 
-    /** Retries up to 3 times on network errors and 502/503/504 (free servers wake up slowly). */
-    private fun call(
-        method: String,
-        url: String,
-        token: String,
-        body: ByteArray?,
-        contentType: String?,
-        readTimeoutMs: Int
-    ): Pair<Int, String> {
+    /** Small requests. Retries up to 3 times on network errors and 502/503/504. */
+    private fun call(method: String, url: String, token: String, readTimeoutMs: Int): Pair<Int, String> {
         var last: Exception? = null
         for (attempt in 0 until 3) {
             try {
@@ -62,12 +57,6 @@ object BackendClient {
                     c.connectTimeout = 90_000
                     c.readTimeout = readTimeoutMs
                     c.setRequestProperty("Authorization", "Bearer $token")
-                    if (body != null) {
-                        c.doOutput = true
-                        c.setRequestProperty("Content-Type", contentType ?: "application/octet-stream")
-                        c.setFixedLengthStreamingMode(body.size)
-                        c.outputStream.use { it.write(body) }
-                    }
                     val code = c.responseCode
                     val stream = if (code >= 400) c.errorStream else c.inputStream
                     val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
@@ -89,22 +78,91 @@ object BackendClient {
 
     fun geminiCheck(s: SettingsStore): String {
         val url = "${baseUrl(s)}/gemini/check?model=${enc(s.model)}"
-        val (code, text) = call("GET", url, bearer(s), null, null, 60_000)
+        val (code, text) = call("GET", url, bearer(s), 60_000)
         if (code !in 200..299) throw ApiException(detail(code, text))
         return JSONObject(text).optString("message", "OK")
     }
 
-    fun analyze(s: SettingsStore, bytes: ByteArray, mime: String): AnalyzeOut {
-        val url = "${baseUrl(s)}/analyze?model=${enc(s.model)}&mime=${enc(mime)}"
-        val (code, text) = call("POST", url, bearer(s), bytes, mime, 300_000)
-        if (code !in 200..299) throw ApiException(detail(code, text))
-        val o = JSONObject(text)
-        val usage = o.optJSONObject("usage")
-        return AnalyzeOut(
-            resultJson = o.getJSONObject("result").toString(),
-            model = o.optString("model", s.model),
-            inTokens = usage?.optInt("input_tokens", 0) ?: 0,
-            outTokens = usage?.optInt("output_tokens", 0) ?: 0
+    /** Streams the file from storage (never loads it fully into memory). */
+    private fun upload(
+        url: String, token: String, cr: ContentResolver, uri: Uri, mime: String, size: Long
+    ): String {
+        var last: Exception? = null
+        for (attempt in 0 until 2) {
+            try {
+                val c = URL(url).openConnection() as HttpURLConnection
+                try {
+                    c.requestMethod = "POST"
+                    c.connectTimeout = 90_000
+                    c.readTimeout = 600_000
+                    c.setRequestProperty("Authorization", "Bearer $token")
+                    c.setRequestProperty("Content-Type", mime)
+                    c.doOutput = true
+                    if (size > 0) c.setFixedLengthStreamingMode(size)
+                    else c.setChunkedStreamingMode(64 * 1024)
+                    val input = cr.openInputStream(uri)
+                        ?: throw ApiException("Cannot open the selected video")
+                    input.use { i -> c.outputStream.use { o -> i.copyTo(o, 64 * 1024) } }
+                    val code = c.responseCode
+                    val text = (if (code >= 400) c.errorStream else c.inputStream)
+                        ?.bufferedReader()?.use { it.readText() } ?: ""
+                    if (code !in 200..299) throw ApiException(detail(code, text))
+                    return JSONObject(text).getString("job_id")
+                } finally {
+                    c.disconnect()
+                }
+            } catch (e: IOException) {
+                last = e
+                if (attempt < 1) Thread.sleep(3000)
+            }
+        }
+        throw ApiException("Upload failed: ${last?.message ?: "network error"}")
+    }
+
+    fun analyze(
+        s: SettingsStore,
+        cr: ContentResolver,
+        uri: Uri,
+        mime: String,
+        size: Long,
+        onProgress: (String) -> Unit
+    ): AnalyzeOut {
+        val base = baseUrl(s)
+        val token = bearer(s)
+
+        onProgress("Waking up the server (free servers can take up to a minute)...")
+        val (hc, ht) = call("GET", "$base/health", token, 120_000)
+        if (hc !in 200..299) throw ApiException(detail(hc, ht))
+
+        onProgress("Uploading video to your backend...")
+        val jobId = upload(
+            "$base/analyze?model=${enc(s.model)}&mime=${enc(mime)}", token, cr, uri, mime, size
         )
+
+        val deadline = System.currentTimeMillis() + 20 * 60 * 1000
+        while (true) {
+            if (System.currentTimeMillis() > deadline) throw ApiException("Timed out waiting for the analysis")
+            Thread.sleep(4000)
+            val (code, text) = call("GET", "$base/jobs/$jobId", token, 60_000)
+            if (code == 404) throw ApiException("Server lost the job (it may have restarted). Please try again.")
+            if (code !in 200..299) throw ApiException(detail(code, text))
+            val o = JSONObject(text)
+            when (o.optString("status")) {
+                "done" -> {
+                    val usage = o.optJSONObject("usage")
+                    return AnalyzeOut(
+                        resultJson = o.getJSONObject("result").toString(),
+                        model = o.optString("model", s.model),
+                        inTokens = usage?.optInt("input_tokens", 0) ?: 0,
+                        outTokens = usage?.optInt("output_tokens", 0) ?: 0
+                    )
+                }
+                "failed" -> throw ApiException(o.optString("error", "Analysis failed"))
+                "uploading" -> onProgress("Server is sending the video to Gemini...")
+                "processing" -> onProgress("Gemini is processing the video file...")
+                "analyzing" -> onProgress("Gemini is analyzing the video...")
+                else -> onProgress("Queued on server...")
+            }
+        }
     }
 }

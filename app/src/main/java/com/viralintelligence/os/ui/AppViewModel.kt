@@ -1,7 +1,6 @@
 package com.viralintelligence.os.ui
 
 import android.app.Application
-import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -21,7 +20,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -39,7 +37,7 @@ sealed class AnalyzeState {
     data class Failed(val msg: String) : AnalyzeState()
 }
 
-private const val MAX_VIDEO_BYTES = 14 * 1024 * 1024
+private const val MAX_VIDEO_BYTES = 100L * 1024 * 1024
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val db = Room.databaseBuilder(app, AppDatabase::class.java, "viral_os.db")
@@ -144,36 +142,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun fileName(uri: Uri): String {
+    private fun fileMeta(uri: Uri): Pair<String, Long> {
+        var name = "video"
+        var size = -1L
         try {
             getApplication<Application>().contentResolver.query(uri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (n >= 0) c.getString(n)?.let { return it }
+                    val s = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (n >= 0) c.getString(n)?.let { name = it }
+                    if (s >= 0 && !c.isNull(s)) size = c.getLong(s)
                 }
             }
         } catch (_: Exception) {
         }
-        return "video"
-    }
-
-    private fun readLimited(cr: ContentResolver, uri: Uri): ByteArray {
-        val input = cr.openInputStream(uri) ?: throw ApiException("Cannot open the selected video")
-        input.use { stream ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(64 * 1024)
-            var total = 0
-            while (true) {
-                val n = stream.read(buf)
-                if (n < 0) break
-                total += n
-                if (total > MAX_VIDEO_BYTES) {
-                    throw ApiException("Video is larger than 14 MB. Pick a shorter or compressed video.")
-                }
-                out.write(buf, 0, n)
-            }
-            return out.toByteArray()
-        }
+        return Pair(name, size)
     }
 
     fun analyzeSelected() {
@@ -183,17 +166,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (analyzeState.value is AnalyzeState.Running) return
-        analyzeState.value = AnalyzeState.Running("Reading video...")
+        val (name, size) = fileMeta(uri)
+        if (size > MAX_VIDEO_BYTES) {
+            analyzeState.value = AnalyzeState.Failed("Video is larger than 100 MB. Pick a smaller or compressed video.")
+            return
+        }
+        analyzeState.value = AnalyzeState.Running("Starting...")
         viewModelScope.launch(Dispatchers.IO) {
             analyzeState.value = try {
                 val cr = getApplication<Application>().contentResolver
                 val mime = cr.getType(uri) ?: "video/mp4"
-                val name = fileName(uri)
-                val bytes = readLimited(cr, uri)
-                analyzeState.value = AnalyzeState.Running(
-                    "Uploading and analyzing. If the server was asleep this can take 1-2 minutes."
-                )
-                val out = BackendClient.analyze(settings, bytes, mime)
+                val out = BackendClient.analyze(settings, cr, uri, mime, size) { msg ->
+                    analyzeState.value = AnalyzeState.Running(msg)
+                }
                 val id = db.analysisDao().insert(
                     AnalysisRecord(
                         fileName = name,
@@ -204,6 +189,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 )
                 AnalyzeState.Done(id)
+            } catch (e: ApiException) {
+                AnalyzeState.Failed(e.message ?: "Error")
             } catch (e: Exception) {
                 AnalyzeState.Failed(e.message ?: e.javaClass.simpleName)
             }

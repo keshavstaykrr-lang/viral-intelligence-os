@@ -104,7 +104,7 @@ fun UploadAnalyzeScreen(vm: AppViewModel, onBack: () -> Unit, onOpen: (String) -
     }
     Page("Video Upload", onBack, scroll = true) {
         Panel {
-            Text("Pick a video (max 14 MB) from your phone. No storage permission is needed.")
+            Text("Pick a video (max 100 MB) from your phone. No storage permission is needed.")
             Button(onClick = { picker.launch("video/*") }) { Text("Choose video") }
         }
         if (uri != null) {
