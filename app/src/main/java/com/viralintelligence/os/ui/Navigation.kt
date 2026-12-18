@@ -23,14 +23,15 @@ val DESTS = listOf(
     Dest("discovery", "Viral Discovery", "Search by keyword, hashtag, topic, language, country, date, category, creator.",
         "Backend plus an authorized data source. Unrestricted Instagram Reel search is not publicly available.", "Step 4"),
     Dest("reel_analyzer", "Reel Analyzer", "Paste or share a Reel URL and save it for analysis."),
-    Dest("video_upload", "Video Upload", "Pick a video from your phone."),
+    Dest("video_upload", "Video Upload", "Pick a video and analyze it with Gemini."),
     Dest("video_preview", "Video Preview", "Play the selected video."),
-    Dest("scene", "Scene Analyzer", "Scene-by-scene breakdown, transitions, text overlays.",
-        "Gemini video analysis through the backend.", "Step 2-3"),
-    Dest("hook", "Hook Analyzer", "First 3 seconds and hook strength.", "Gemini video analysis through the backend.", "Step 2-3"),
-    Dest("audio", "Audio Analyzer", "Transcription, language, voice and music.", "Gemini audio analysis through the backend.", "Step 2-3"),
-    Dest("caption", "Caption Analyzer", "Caption quality and CTA.", "Gemini through the backend.", "Step 2-3"),
-    Dest("hashtag", "Hashtag Analyzer", "Hashtag relevance and mix.", "Gemini through the backend.", "Step 2-3"),
+    Dest("scene", "Scene Analyzer", "Scene-by-scene breakdown, transitions, text overlays."),
+    Dest("hook", "Hook Analyzer", "First 3 seconds and hook strength."),
+    Dest("audio", "Audio Analyzer", "Transcription, language, voice and music."),
+    Dest("caption", "Caption Analyzer", "Caption quality and CTA.",
+        "The caption text, which is not inside the video file.", "Step 4"),
+    Dest("hashtag", "Hashtag Analyzer", "Hashtag relevance and mix.",
+        "Hashtags from a post, which are not inside the video file.", "Step 4"),
     Dest("comment", "Comment Analyzer", "Comment sentiment and interests.", "Comments exported by you or an authorized API.", "Step 4"),
     Dest("audience", "Audience Intelligence", "Audience data that is actually available.", "Authorized API data (e.g. your own account insights).", "Step 4"),
     Dest("creator", "Creator Intelligence", "Creator profile and posting patterns.", "Authorized API data.", "Step 4"),
@@ -44,8 +45,8 @@ val DESTS = listOf(
     Dest("watchlist", "Watchlist", "Hashtags, creators and keywords you follow."),
     Dest("automation", "Automation Center", "Scheduled checks.", "Background workers plus backend.", "Step 5"),
     Dest("notifications", "Notification Center", "Alerts from automation.", "Automation jobs to generate alerts.", "Step 5"),
-    Dest("ai_settings", "AI Settings", "Gemini model name."),
-    Dest("api_settings", "API Settings", "Backend URL, token, connection test."),
+    Dest("ai_settings", "AI Settings", "Gemini model, usage and history."),
+    Dest("api_settings", "API Settings", "Backend URL, token, connection tests."),
     Dest("database", "Database Management", "Local data counts and clearing."),
     Dest("privacy", "Privacy & Security", "What the app stores and permits."),
     Dest("control", "Control Center", "Status of every component.")
@@ -80,12 +81,27 @@ fun AppNav(vm: AppViewModel) {
                 val open: (String) -> Unit = { r -> nav.navigate(r) { launchSingleTop = true } }
                 when (d.route) {
                     "reel_analyzer" -> ReelAnalyzerScreen(vm, back, open)
-                    "video_upload" -> VideoUploadScreen(vm, back, open)
+                    "video_upload" -> UploadAnalyzeScreen(vm, back, open)
                     "video_preview" -> VideoPreviewScreen(vm, back, open)
+                    "scene" -> AnalysisViewScreen(
+                        "Scene Analyzer",
+                        listOf("scenes", "editing_patterns", "transitions", "text_overlays", "storytelling", "visual_quality"),
+                        vm, back, open
+                    )
+                    "hook" -> AnalysisViewScreen(
+                        "Hook Analyzer",
+                        listOf("hook", "topic", "niche", "emotion", "humor", "educational_value", "cta"),
+                        vm, back, open
+                    )
+                    "audio" -> AnalysisViewScreen(
+                        "Audio Analyzer",
+                        listOf("language", "transcript", "voice", "music", "audio_changes"),
+                        vm, back, open
+                    )
                     "saved" -> SavedReelsScreen(vm, back)
                     "watchlist" -> WatchlistScreen(vm, back)
-                    "ai_settings" -> AiSettingsScreen(vm, back)
-                    "api_settings" -> ApiSettingsScreen(vm, back)
+                    "ai_settings" -> AiSettings2(vm, back)
+                    "api_settings" -> ApiSettings2(vm, back)
                     "database" -> DatabaseScreen(vm, back)
                     "privacy" -> PrivacyScreen(vm, back)
                     "control" -> ControlCenterScreen(vm, back, open)
